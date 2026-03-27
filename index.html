@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>小学校警戒業務日報 チェッカー</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap');
+:root {
+  --bg:#f4f7f6; --surface:#ffffff; --border:#2c3e50;
+  --accent:#0051e0; --ok:#27ae60; --ng:#e74c3c; --warn:#f39c12;
+  --text:#2c3e50; --text2:#7f8c8d;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:'Noto Sans JP',sans-serif;background:var(--bg);color:var(--text);padding-bottom:100px;}
+
+header{background:#fff;border-bottom:3px solid var(--accent);padding:15px 30px;display:flex;align-items:center;gap:15px;position:sticky;top:0;z-index:100;}
+header h1{font-size:18px;font-weight:900;letter-spacing:1px;}
+.mode-tag{margin-left:auto; background:var(--accent); color:#fff; padding:4px 12px; border-radius:4px; font-size:11px; font-weight:700;}
+
+.stats-bar{background:#fff;border-bottom:1px solid #ddd;padding:15px 30px;display:flex;gap:40px;box-shadow:0 2px 4px rgba(0,0,0,0.05);}
+.stat{text-align:center;}
+.stat-n{font-size:28px;font-weight:900;line-height:1;}
+.stat-l{font-size:11px;font-weight:700;color:var(--text2);margin-top:5px;}
+
+.drop-zone{margin:20px 30px;border:2px dashed #bdc3c7;border-radius:10px;background:#fff;padding:40px;text-align:center;cursor:pointer;transition:0.3s;}
+.drop-zone:hover{border-color:var(--accent);background:#f0f7ff;}
+
+.cards{padding:0 30px;display:grid;grid-template-columns:repeat(auto-fill, minmax(500px, 1fr));gap:25px;}
+.card{background:#fff;border:1px solid #dcdde1;border-radius:8px;overflow:hidden;box-shadow:0 4px 6px rgba(0,0,0,0.05);}
+.card.has-ng{border:2px solid var(--ng);}
+
+.card-head{padding:12px 18px;background:#f8f9fa;display:flex;align-items:center;gap:10px;border-bottom:1px solid #eee;}
+.c-name{font-weight:700;font-size:13px;flex:1;}
+.status-badge{padding:4px 12px;border-radius:4px;font-size:11px;font-weight:900;text-transform:uppercase;}
+
+.img-wrap{position:relative;width:100%;background:#000;border-bottom:1px solid #eee;}
+.img-wrap img{width:100%;display:block;opacity:0.95;}
+.overlay-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;}
+
+.result-list{padding:15px;background:#fff;display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+.res-item{font-size:11px;display:flex;align-items:center;gap:5px;padding:4px 8px;border-radius:4px;background:#f1f2f6;}
+.res-item.is-missing{background:#fff1f0;color:var(--ng);font-weight:700;border:1px solid #ffa39e;}
+.res-item.is-ok{color:var(--ok);}
+
+.zoom-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:1000;align-items:center;justify-content:center;cursor:zoom-out;}
+.zoom-bg.open{display:flex;}
+.zoom-bg img{max-width:98%;max-height:98%;object-fit:contain;}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>小学校警戒業務日報 チェッカー</h1>
+  <div class="mode-tag">精密座標点検エンジン搭載</div>
+</header>
+
+<div class="stats-bar">
+  <div class="stat"><div class="stat-n" id="stT">0</div><div class="stat-l">総件数</div></div>
+  <div class="stat" style="color:var(--ok)"><div class="stat-n" id="stO">0</div><div class="stat-l">完了</div></div>
+  <div class="stat" style="color:var(--ng)"><div class="stat-n" id="stN">0</div><div class="stat-l">要確認(未記入あり)</div></div>
+  <button style="margin-left:auto; padding:8px 15px; border-radius:5px; border:1px solid #ccc; cursor:pointer; font-size:11px; font-weight:700; background:#fff;" onclick="location.reload()">画面をリセット</button>
+</div>
+
+<div class="drop-zone" id="dz">
+  <input type="file" id="fi" accept=".pdf,image/*" multiple style="display:none">
+  <div style="font-size:18px; font-weight:700;">点検する日報をドロップ</div>
+  <p style="font-size:12px; color:#7f8c8d; margin-top:10px;">Excelの黄色いセルと同じ位置を自動的にスキャンします</p>
+</div>
+
+<div class="cards" id="cards"></div>
+
+<div class="zoom-bg" id="zb" onclick="this.classList.remove('open')">
+  <img id="zi" src="">
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+// --- Excelの黄色いセルに基づく精密座標設定 ---
+const CHECK_FIELDS = [
+  { id:'date',    label:'実施日',   r:{x:0.18, y:0.08, w:0.45, h:0.05} },
+  { id:'weather', label:'天候',     r:{x:0.75, y:0.08, w:0.18, h:0.05} },
+  { id:'school',  label:'学校名',   r:{x:0.25, y:0.13, w:0.35, h:0.04} },
+  { id:'name_am', label:'氏名(登)', r:{x:0.23, y:0.18, w:0.25, h:0.04} },
+  { id:'name_pm', label:'氏名(下)', r:{x:0.62, y:0.18, w:0.30, h:0.04} },
+  { id:'time_am', label:'時間(登)', r:{x:0.03, y:0.28, w:0.12, h:0.08} },
+  { id:'time_pm', label:'時間(下)', r:{x:0.03, y:0.38, w:0.12, h:0.08} },
+  { id:'stamp_am',label:'印(登校)', r:{x:0.83, y:0.25, w:0.14, h:0.10}, isStamp:true },
+  { id:'stamp_pm',label:'印(下校)', r:{x:0.83, y:0.36, w:0.14, h:0.10}, isStamp:true },
+];
+
+let pages = [];
+
+const dz = document.getElementById('dz');
+const fi = document.getElementById('fi');
+dz.onclick = () => fi.click();
+dz.ondrop = e => { e.preventDefault(); processFiles(e.dataTransfer.files); };
+dz.ondragover = e => e.preventDefault();
+fi.onchange = e => { processFiles(e.target.files); fi.value=''; };
+
+async function processFiles(files) {
+  if(!files.length) return;
+  pages = [];
+  for(const f of files) {
+    if(f.type === 'application/pdf') {
+      const pdf = await pdfjsLib.getDocument(await f.arrayBuffer()).promise;
+      for(let i=1; i<=pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const viewport = page.getViewport({scale: 2.5});
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width; canvas.height = viewport.height;
+        await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
+        pages.push(analyze(canvas, f.name, i));
+      }
+    } else {
+      const img = await loadImage(f);
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width; canvas.height = img.height;
+      canvas.getContext('2d').drawImage(img, 0, 0);
+      pages.push(analyze(canvas, f.name, 1));
+    }
+  }
+  render();
+}
+
+function loadImage(file) {
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+function lockGrid(ctx, W, H) {
+  const data = ctx.getImageData(0, 0, W, H).data;
+  const isLine = (x, y) => {
+    const i = (Math.floor(y) * W + Math.floor(x)) * 4;
+    return (data[i] + data[i+1] + data[i+2]) / 3 < 150;
+  };
+  let t=H*0.05, b=H*0.95, l=W*0.05, r=W*0.95;
+  for(let y=H*0.03; y<H*0.3; y++) {
+    let c=0; for(let x=W*0.3; x<W*0.7; x++) if(isLine(x,y)) c++;
+    if(c > W*0.3) { t=y; break; }
+  }
+  for(let y=H*0.97; y>H*0.7; y--) {
+    let c=0; for(let x=W*0.3; x<W*0.7; x++) if(isLine(x,y)) c++;
+    if(c > W*0.3) { b=y; break; }
+  }
+  for(let x=W*0.02; x<W*0.3; x++) {
+    let c=0; for(let y=t+50; y<b-50; y++) if(isLine(x,y)) c++;
+    if(c > (b-t)*0.1) { l=x; break; }
+  }
+  for(let x=W*0.98; x>W*0.7; x--) {
+    let c=0; for(let y=t+50; y<b-50; y++) if(isLine(x,y)) c++;
+    if(c > (b-t)*0.1) { r=x; break; }
+  }
+  return { l, t, w:r-l, h:b-t };
+}
+
+function scanArea(ctx, grid, field) {
+  const pad = 6;
+  const x = Math.floor(grid.l + grid.w * field.r.x) + pad;
+  const y = Math.floor(grid.t + grid.h * field.r.y) + pad;
+  const w = Math.floor(grid.w * field.r.w) - pad*2;
+  const h = Math.floor(grid.h * field.r.h) - pad*2;
+  
+  if(w <= 0 || h <= 0) return { has: false, x, y, w:10, h:10 };
+
+  const areaData = ctx.getImageData(x, y, w, h).data;
+  let inkCount = 0;
+  let redCount = 0;
+
+  for (let i = 0; i < areaData.length; i += 4) {
+    const r=areaData[i], g=areaData[i+1], b=areaData[i+2];
+    if(r < 160 && g < 160 && b < 160) inkCount++;
+    if(r > 130 && r > g + 25 && r > b + 25) redCount++;
+  }
+  const dens = Math.max(inkCount, redCount) / (w * h);
+  const has = field.isStamp ? dens > 0.003 : dens > 0.012;
+  return { has, x, y, w, h };
+}
+
+function analyze(canvas, fname, pageNum) {
+  const ctx = canvas.getContext('2d');
+  const grid = lockGrid(ctx, canvas.width, canvas.height);
+  const fieldResults = CHECK_FIELDS.map(f => ({ ...f, result: scanArea(ctx, grid, f) }));
+  return { fname, pageNum, hasNg: fieldResults.some(r => !r.result.has), img: canvas.toDataURL('image/jpeg', 0.8), W: canvas.width, H: canvas.height, fieldResults };
+}
+
+function render() {
+  const container = document.getElementById('cards');
+  document.getElementById('stT').textContent = pages.length;
+  document.getElementById('stO').textContent = pages.filter(p=>!p.hasNg).length;
+  document.getElementById('stN').textContent = pages.filter(p=>p.hasNg).length;
+
+  container.innerHTML = pages.map((p, idx) => `
+    <div class="card ${p.hasNg?'has-ng':''}">
+      <div class="card-head">
+        <span style="font-weight:900;">#${idx+1}</span>
+        <span class="c-name">${p.fname} (P${p.pageNum})</span>
+        <span class="status-badge ${p.hasNg?'b-ng':'b-ok'}">${p.hasNg?'要確認':'点検完了'}</span>
+      </div>
+      <div class="img-wrap" onclick="zoom('${p.img}')" style="cursor:zoom-in">
+        <img src="${p.img}">
+        <svg class="overlay-svg" viewBox="0 0 ${p.W} ${p.H}">
+          ${p.fieldResults.map(fr => `
+            <rect x="${fr.result.x}" y="${fr.result.y}" width="${fr.result.w}" height="${fr.result.h}" 
+                  fill="${fr.result.has ? 'rgba(39,174,96,0.1)' : 'rgba(231,76,60,0.2)'}" 
+                  stroke="${fr.result.has ? '#27ae60' : '#e74c3c'}" 
+                  stroke-width="${fr.result.has ? '1' : '4'}" />
+          `).join('')}
+        </svg>
+      </div>
+      <div class="result-list">
+        ${p.fieldResults.map(fr => `<div class="res-item ${fr.result.has?'is-ok':'is-missing'}">${fr.result.has ? '✓' : '✕'} ${fr.label}</div>`).join('')}
+      </div>
+    </div>
+  `).join('');
+}
+
+function zoom(src) {
+  document.getElementById('zi').src = src;
+  document.getElementById('zb').classList.add('open');
+}
+</script>
+</body>
+</html>
